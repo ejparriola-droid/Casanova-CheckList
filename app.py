@@ -707,21 +707,28 @@ if modulo == "Capturar checklist" and puede_capturar:
         st.stop()
 
     busqueda = st.text_input(
-        "Serie completa o últimos 9 caracteres",
-        key="busqueda_serie", value=st.session_state.pop("serie_para_abrir", "")
+        "Buscar por serie o placa",
+        key="busqueda_serie", value=st.session_state.pop("serie_para_abrir", ""),
+        placeholder="Serie completa, últimos 9 caracteres o placa"
     )
 
     if busqueda:
 
         busqueda = normalizar_serie(busqueda)
 
-        if len(busqueda) < 9:
-            st.warning("Ingresa al menos 9 caracteres.")
+        if not busqueda:
+            st.warning("Ingresa una serie o placa válida.")
             st.stop()
 
-        resultados = df[
-            (df["Serie"].str.endswith(busqueda) if len(busqueda) == 9 else df["Serie"].eq(busqueda))
-        ]
+        placas = df["Placa"].apply(normalizar_serie)
+        coincide_placa = placas.eq(busqueda) & ~placas.isin(
+            ["", "SINPLACA", "SINPLACAS", "SININFORMACION", "NAN", "NONE", "NA", "NOAPLICA"]
+        )
+        coincide_serie = df["Serie"].eq(busqueda) if len(busqueda) >= 9 else pd.Series(False, index=df.index)
+        if len(busqueda) == 9:
+            coincide_serie = coincide_serie | df["Serie"].str.endswith(busqueda, na=False)
+
+        resultados = df[coincide_serie | coincide_placa]
 
         if resultados.empty:
             st.error("No encontramos la unidad.")
