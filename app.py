@@ -218,14 +218,22 @@ div[data-testid="stMetric"], [data-testid="stForm"], .user-chip { animation: apa
     [data-testid="stMetricValue"] { font-size: 22px !important; }
 }
 
-/* Ocultar controles de administración de Streamlit Cloud */
+/* Ocultar elementos visuales de Streamlit */
+#MainMenu,
+footer,
 .stAppDeployButton,
 [data-testid="stAppDeployButton"],
 [data-testid="stManageAppButton"],
-[class*="viewerBadge_container"],
-[class*="viewerBadge_link"],
-[data-testid="stStatusWidget"] {
+[data-testid="stToolbar"],
+[data-testid="stDecoration"],
+[data-testid="stStatusWidget"],
+[data-testid="stViewerBadge"],
+[class*="viewerBadge"],
+[class*="styles_viewerBadge"],
+[class*="manageAppButton"],
+[class*="ManageAppButton"] {
     display: none !important;
+    visibility: hidden !important;
 }
 </style>
 """, unsafe_allow_html=True)
@@ -440,6 +448,7 @@ def panel_asig(serie, editable, prefijo):
     b.metric("ASIG concluidos", sum(f.get("situacion")=="Concluido" for f in filas))
     if filas:
         st.dataframe(tabla_asig(filas,nombres), hide_index=True, use_container_width=True)
+        exportar_tabla(tabla_asig(filas,nombres), 'ASIG de la unidad', 'ASIG_unidad', key=f"export_ASIG_unidad_{prefijo}")
     if not editable:
         return
     reqs = db.table("checklist_requisitos").select("requisito").eq("activo",True).order("orden").execute().data or []
@@ -477,6 +486,7 @@ def panel_asig(serie, editable, prefijo):
             eventos = db.table("historial_asig").select("folio,movimiento,nombre_usuario,fecha_movimiento").eq("asig_id",elegido["id"]).order("id",desc=True).limit(100).execute().data or []
             if eventos:
                 st.dataframe(pd.DataFrame(eventos).assign(movimiento=lambda d: d.apply(lambda r: str(r["movimiento"]).replace("ASIG", r["folio"], 1) if str(r["movimiento"]).startswith("ASIG") else r["folio"]+" · "+r["movimiento"], axis=1)).drop(columns=["folio"]).assign(fecha_movimiento=lambda d: d["fecha_movimiento"].map(fecha_asig)).rename(columns={"movimiento":"Movimiento","nombre_usuario":"Responsable","fecha_movimiento":"Fecha y hora"}).fillna("—"),hide_index=True,use_container_width=True)
+                exportar_tabla(pd.DataFrame(eventos).assign(movimiento=lambda d: d.apply(lambda r: str(r["movimiento"]).replace("ASIG", r["folio"], 1) if str(r["movimiento"]).startswith("ASIG") else r["folio"]+" · "+r["movimiento"], axis=1)).drop(columns=["folio"]).assign(fecha_movimiento=lambda d: d["fecha_movimiento"].map(fecha_asig)).rename(columns={"movimiento":"Movimiento","nombre_usuario":"Responsable","fecha_movimiento":"Fecha y hora"}).fillna("—"), 'Historial ASIG', 'Historial_ASIG', key=f"export_Historial_ASIG_{prefijo}")
 
 
 
@@ -723,6 +733,19 @@ def excel_concentrado(df):
                         c.fill = PatternFill("solid", fgColor=fondo)
                         c.font = Font(color=letra)
     return salida.getvalue()
+
+
+def exportar_tabla(datos, etiqueta, archivo, key):
+    datos = pd.DataFrame(datos).copy()
+    if datos.empty:
+        return
+    st.download_button(
+        f"📥 Descargar {etiqueta} Excel",
+        data=excel_concentrado(datos),
+        file_name=f"{archivo}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key=key,
+    )
 
 
 def descargar_excel(tablas, nombre):
@@ -1537,7 +1560,7 @@ elif modulo == "Dashboard":
                         aplicar_seleccion(destino, datos)
                 elif st.session_state.get("dash_filtro", (None,))[0] == destino:
                     aplicar_seleccion()
-            return st.plotly_chart(estilo(fig, altura), theme=None, use_container_width=True, config={"displayModeBar":False},
+            return st.plotly_chart(estilo(fig, altura), theme=None, use_container_width=True, config={"displayModeBar":True,"displaylogo":False,"modeBarButtonsToRemove":["zoom2d","pan2d","select2d","lasso2d","zoomIn2d","zoomOut2d","autoScale2d","resetScale2d"],"toImageButtonOptions":{"format":"png","scale":2}},
                                    key=key, on_select=al_seleccionar, selection_mode="points")
         st.markdown("**Situación documental**")
         conteo = ult["Resultado"].value_counts().rename_axis("Resultado").reset_index(name="Unidades")
@@ -1545,7 +1568,7 @@ elif modulo == "Dashboard":
         fig.update_traces(textinfo="none", marker=dict(line=dict(color="#FFFFFF", width=2)))
         fig.add_annotation(text=f"<b>{n:,}</b><br><span style='font-size:12px'>Unidades</span>", x=.5,y=.5,showarrow=False,font_size=28)
         fig.update_layout(showlegend=False)
-        st.plotly_chart(estilo(fig), theme=None, use_container_width=True, config={"displayModeBar":False})
+        st.plotly_chart(estilo(fig), theme=None, use_container_width=True, config={"displayModeBar":True,"displaylogo":False,"modeBarButtonsToRemove":["zoom2d","pan2d","select2d","lasso2d","zoomIn2d","zoomOut2d","autoScale2d","resetScale2d"],"toImageButtonOptions":{"format":"png","scale":2}})
         botones_general = st.columns(len(conteo))
         for boton, estado, cantidad in zip(botones_general, conteo["Resultado"], conteo["Unidades"]):
             boton.button(f"{estado}: {cantidad}", key=f"general_{estado}", use_container_width=True,
@@ -1573,12 +1596,18 @@ elif modulo == "Dashboard":
                     fig.update_traces(marker=dict(line=dict(color="#FFFFFF", width=2)))
                     fig = estilo(fig,150)
                     fig.update_layout(margin=dict(l=4,r=4,t=4,b=4), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
-                    st.plotly_chart(fig,theme=None,use_container_width=True,key=f"doc_{r['id']}",config={"displayModeBar":False})
+                    st.plotly_chart(fig,theme=None,use_container_width=True,key=f"doc_{r['id']}",config={"displayModeBar":True,"displaylogo":False,"modeBarButtonsToRemove":["zoom2d","pan2d","select2d","lasso2d","zoomIn2d","zoomOut2d","autoScale2d","resetScale2d"],"toImageButtonOptions":{"format":"png","scale":2}})
                     estados_doc = ["SÍ", "NO"] + (["NO APLICA"] if permite_no_aplica(nombre) else [])
                     botones = st.columns(len(estados_doc))
                     for boton, estado, cantidad in zip(botones, estados_doc, [si,no,na]):
                         boton.button(f"{'N/A' if estado == 'NO APLICA' else estado}: {cantidad}", use_container_width=True, key=f"doc_sel_{r['id']}_{estado}",
                                      on_click=aplicar_seleccion, args=("documento", (nombre,estado)), type="primary" if filtro == ("documento", (nombre,estado)) else "secondary")
+        resumen_documentos = largo.groupby(["Requisito", "Respuesta"]).size().reset_index(name="Unidades")
+        resumen_sucursales = ult.groupby(["Sucursal", "Resultado"]).size().reset_index(name="Unidades")
+        resumen_asig = pd.DataFrame({"Situación": ["ASIG abiertos", "ASIG concluidos", "Pendientes sin ASIG vinculado"], "Total": [len(abiertos_asig), len(concluidos_asig), len(sin_asig)]})
+        resumen_edad = pd.DataFrame([{"Rango": rango, "Pendientes": sum(f["Rango"] == rango for f in pendientes_base)} for rango in [*rangos, "Sin fecha"]])
+        st.markdown("**Exportar datos de las gráficas**")
+        descargar_excel({"Situación documental": conteo, "Documentos": resumen_documentos, "Sucursales": resumen_sucursales, "ASIG": resumen_asig, "Antigüedad": resumen_edad}, "Graficas_Casanova.xlsx")
         st.markdown("### Comparativo por sucursal")
         resumen=ult.groupby(["Sucursal","Resultado"]).size().reset_index(name="Unidades")
         fig=px.bar(resumen,y="Sucursal",x="Unidades",orientation="h",color="Resultado",color_discrete_map=colores,text="Unidades",custom_data=["Sucursal","Resultado"])
@@ -1723,6 +1752,7 @@ elif modulo == "Carga de ASIG" and consulta_general:
             if invalidas.any():
                 st.error(f"Hay {invalidas.sum():,} fechas no reconocidas. Corrige el Excel antes de cargarlo.")
                 st.dataframe(df.loc[invalidas, ["serie", "folio"]].assign(fecha_original=fechas_originales[invalidas]), hide_index=True)
+                exportar_tabla(df.loc[invalidas, ["serie", "folio"]].assign(fecha_original=fechas_originales[invalidas]), 'Fechas incorrectas', 'Fechas_incorrectas', key='export_Fechas_incorrectas')
                 st.stop()
             if df.empty:
                 st.warning("No hay folios válidos para cargar.")
@@ -1733,6 +1763,7 @@ elif modulo == "Carga de ASIG" and consulta_general:
                 df.head(100).assign(fecha_creacion=lambda d: d["fecha_creacion"].map(fecha_asig)),
                 hide_index=True
             )
+            exportar_tabla(df.assign(fecha_creacion=lambda d: d["fecha_creacion"].map(fecha_asig)), 'Folios de carga completos', 'Folios_carga', key='export_Folios_carga')
 
             if st.button("💾 Actualizar folios en Supabase"):
 
@@ -1809,6 +1840,10 @@ elif modulo == "Administración" and es_maestro:
                     "Nombre": u["nombre"], "Usuario": u.get("usuario"), "Rol": u["rol"],
                     "Activo": u["activo"], "Sucursales": "Todas" if u["rol"] != "capturista" else ", ".join(mapa_sucursales.get(a["sucursal_id"], str(a["sucursal_id"])) for a in asignaciones if a["usuario_id"] == u["id"])
                 } for u in usuarios]), hide_index=True, use_container_width=True)
+                exportar_tabla(pd.DataFrame([{
+                    "Nombre": u["nombre"], "Usuario": u.get("usuario"), "Rol": u["rol"],
+                    "Activo": u["activo"], "Sucursales": "Todas" if u["rol"] != "capturista" else ", ".join(mapa_sucursales.get(a["sucursal_id"], str(a["sucursal_id"])) for a in asignaciones if a["usuario_id"] == u["id"])
+                } for u in usuarios]), 'Usuarios', 'Usuarios_Casanova', key='export_Usuarios_Casanova')
                 if st.session_state.pop("mensaje_usuario", False):
                     st.success("Cambios guardados.")
                 st.markdown("### Nuevo usuario")
@@ -1896,6 +1931,7 @@ elif modulo == "Administración" and es_maestro:
                 pd.DataFrame(requisitos),
                 hide_index=True
             )
+            exportar_tabla(pd.DataFrame(requisitos), 'Requisitos', 'Requisitos_Casanova', key='export_Requisitos_Casanova')
 
             if requisitos:
 
