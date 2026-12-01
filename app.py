@@ -530,34 +530,21 @@ def asegurar_requisitos_checklist():
             "no fue posible renombrarlo."
         )
 
-    # 2. Renombrar PRESENTA ENGOMADO; si aún no existe, crearlo después
-    # del requisito de placa que tenga el mayor orden.
-    engomado = actualizar_nombre(
-        "PRESENTA ENGOMADO",
-        "PRESENTA ENGOMADO DE PLACA"
-    )
+    # 2. Mantener el engomado en la categoría de PLACA TRASERA.
+    engomado = actualizar_nombre("PRESENTA ENGOMADO", "PRESENTA ENGOMADO DE PLACA")
+    traseras = buscar_nombres("PLACA TRASERA")
+    if not traseras:
+        raise ValueError("No se encontró PLACA TRASERA.")
+    trasera = traseras[0]
     if engomado is None:
-        placas = [
-            r for r in existentes
-            if normalizar_texto(r.get("requisito", ""))
-            in {"placa trasera", "placa delantera"}
-        ]
-        if len(placas) < 2:
-            raise ValueError(
-                "No se encontraron PLACA TRASERA y PLACA DELANTERA "
-                "en checklist_requisitos; no se agregó PRESENTA ENGOMADO DE PLACA."
-            )
-
-        placa_posterior = max(placas, key=lambda r: int(r.get("orden") or 0))
-        engomado = {
-            "categoria": placa_posterior["categoria"],
+        tabla.insert({
+            "categoria": trasera["categoria"],
             "requisito": "PRESENTA ENGOMADO DE PLACA",
             "requiere_fecha": False,
             "nombre_campo_fecha": None,
             "activo": True,
-            "orden": int(placa_posterior.get("orden") or 0) + 1
-        }
-        tabla.insert(engomado).execute()
+            "orden": int(trasera.get("orden") or 0) + 1
+        }).execute()
 
     # 3. La fecha de vencimiento ANTRA corresponde solamente a
     # PERMISO ANTRA DOCUMENTO.
@@ -579,51 +566,46 @@ def asegurar_requisitos_checklist():
         "nombre_campo_fecha": "FECHA VENCIMIENTO ANTRA"
     }).eq("id", antra_documento["id"]).execute()
 
-    # 4. Agregar PRESENTA HOLOGRAMA REPUVE en la misma categoría de
-    # HOLOGRAMA VERIFICACION VIGENTE, inmediatamente después de éste.
-    repuve_existente = buscar_nombres("PRESENTA HOLOGRAMA REPUVE")
-    if not repuve_existente:
-        holograma = next(
-            (
-                r for r in existentes
-                if normalizar_texto(r.get("requisito", ""))
-                == "holograma verificacion vigente"
-            ),
-            None
-        )
-        if holograma is None:
-            raise ValueError(
-                "No se encontró HOLOGRAMA VERIFICACION VIGENTE para identificar "
-                "la categoría de documentación donde agregar PRESENTA HOLOGRAMA REPUVE."
-            )
-
-        categoria = holograma["categoria"]
-        nuevo_orden = int(holograma.get("orden") or 0) + 1
-
-        # Abrir espacio en el orden sin alterar la secuencia de los demás
-        # requisitos de esa categoría.
-        posteriores = sorted(
-            [
-                r for r in existentes
-                if r.get("categoria") == categoria
-                and int(r.get("orden") or 0) >= nuevo_orden
-            ],
-            key=lambda r: int(r.get("orden") or 0),
-            reverse=True
-        )
-        for requisito in posteriores:
-            tabla.update({
-                "orden": int(requisito.get("orden") or 0) + 1
-            }).eq("id", requisito["id"]).execute()
-
+    # 4. Mantener REPUVE en la categoría de la tarjeta de circulación.
+    if not buscar_nombres("PRESENTA HOLOGRAMA REPUVE"):
         tabla.insert({
-            "categoria": categoria,
+            "categoria": tarjeta["categoria"],
             "requisito": "PRESENTA HOLOGRAMA REPUVE",
             "requiere_fecha": False,
             "nombre_campo_fecha": None,
             "activo": True,
-            "orden": nuevo_orden
+            "orden": int(tarjeta.get("orden") or 0)
         }).execute()
+
+    # Reubicar las filas existentes sin cambiar sus identificadores.
+    filas = tabla.select("*").order("orden").execute().data or []
+    def localizar(nombre):
+        return next((r for r in filas if r.get("activo") and
+                     normalizar_texto(r.get("requisito", "")) == normalizar_texto(nombre)), None)
+
+    engomado = localizar("PRESENTA ENGOMADO DE PLACA")
+    repuve = localizar("PRESENTA HOLOGRAMA REPUVE")
+    trasera = localizar("PLACA TRASERA")
+    tarjeta = localizar("PRESENTA TARJETA DE CIRCULACIÓN")
+    if all(r is not None for r in (engomado, repuve, trasera, tarjeta)):
+        ordenadas = [r for r in filas if r["id"] not in {engomado["id"], repuve["id"]}]
+        ordenadas.insert(ordenadas.index(trasera) + 1, engomado)
+        ordenadas.remove(tarjeta)
+        ordenadas[0:0] = [repuve, tarjeta]
+        categorias = {engomado["id"]: trasera["categoria"], repuve["id"]: tarjeta["categoria"]}
+        # Reutilizar el orden existente si ya es estrictamente creciente.
+        numeros = [int(r.get("orden") or 0) for r in ordenadas]
+        if any(a >= b for a, b in zip(numeros, numeros[1:])):
+            numeros = list(range(1, len(ordenadas) + 1))
+        for r, numero in zip(ordenadas, numeros):
+            cambios = {}
+            if r.get("orden") != numero:
+                cambios["orden"] = numero
+            categoria = categorias.get(r["id"], r["categoria"])
+            if r["categoria"] != categoria:
+                cambios["categoria"] = categoria
+            if cambios:
+                tabla.update(cambios).eq("id", r["id"]).execute()
 
 
 def estado_respuesta(r):
