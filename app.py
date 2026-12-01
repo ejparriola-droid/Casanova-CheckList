@@ -440,8 +440,7 @@ def panel_asig(serie, editable, prefijo):
     a.metric("ASIG abiertos", sum(f.get("situacion")=="Abierto" for f in filas))
     b.metric("ASIG concluidos", sum(f.get("situacion")=="Concluido" for f in filas))
     if filas:
-        st.dataframe(tabla_asig(filas,nombres), hide_index=True, use_container_width=True)
-        exportar_tabla(f"ASIG_{prefijo}_{serie}.xlsx", tabla_asig(filas,nombres), "📥 Descargar ASIG de la unidad")
+        mostrar_tabla(f"ASIG_{prefijo}_{serie}.xlsx", tabla_asig(filas,nombres), hide_index=True, use_container_width=True)
     if not editable:
         return
     reqs = db.table("checklist_requisitos").select("requisito").eq("activo",True).order("orden").execute().data or []
@@ -476,10 +475,14 @@ def panel_asig(serie, editable, prefijo):
             if guardar:
                 db.table("atenciones_vehiculo").update({"situacion":situacion,"tramites":list(dict.fromkeys(actuales+adicionales+([otro] if otro else [])))}).eq("id",elegido["id"]).execute()
                 st.rerun()
-            eventos = db.table("historial_asig").select("folio,movimiento,nombre_usuario,fecha_movimiento").eq("asig_id",elegido["id"]).order("id",desc=True).limit(100).execute().data or []
+            eventos = []
+            for inicio in range(0, 100000000, 500):
+                bloque = db.table("historial_asig").select("folio,movimiento,nombre_usuario,fecha_movimiento").eq("asig_id",elegido["id"]).order("id",desc=True).range(inicio, inicio + 499).execute().data or []
+                eventos.extend(bloque)
+                if len(bloque) < 500:
+                    break
             if eventos:
-                st.dataframe(pd.DataFrame(eventos).assign(movimiento=lambda d: d.apply(lambda r: str(r["movimiento"]).replace("ASIG", r["folio"], 1) if str(r["movimiento"]).startswith("ASIG") else r["folio"]+" · "+r["movimiento"], axis=1)).drop(columns=["folio"]).assign(fecha_movimiento=lambda d: d["fecha_movimiento"].map(fecha_asig)).rename(columns={"movimiento":"Movimiento","nombre_usuario":"Responsable","fecha_movimiento":"Fecha y hora"}).fillna("—"),hide_index=True,use_container_width=True)
-                exportar_tabla(f"Historial_ASIG_{prefijo}_{serie}.xlsx", eventos, "📥 Descargar historial ASIG visible")
+                mostrar_tabla(f"Historial_ASIG_{prefijo}_{serie}.xlsx", pd.DataFrame(eventos).assign(movimiento=lambda d: d.apply(lambda r: str(r["movimiento"]).replace("ASIG", r["folio"], 1) if str(r["movimiento"]).startswith("ASIG") else r["folio"]+" · "+r["movimiento"], axis=1)).drop(columns=["folio"]).assign(fecha_movimiento=lambda d: d["fecha_movimiento"].map(fecha_asig)).rename(columns={"movimiento":"Movimiento","nombre_usuario":"Responsable","fecha_movimiento":"Fecha y hora"}).fillna("—"),hide_index=True,use_container_width=True)
 
 
 
@@ -745,37 +748,10 @@ def descargar_excel(tablas, nombre, etiqueta="📥 Descargar Excel"):
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="export_" + nombre)
 
 
-def exportar_tabla(nombre, datos, etiqueta=None):
-    descargar_excel({"Datos": pd.DataFrame(datos)}, nombre, etiqueta or "📥 Descargar " + nombre.removesuffix(".xlsx"))
-
-
-def exportar_general():
-    privado = administrador_privado()
-    tablas = {}
-    for tabla, hoja, columnas in [
-        ("perfiles", "Usuarios", "id,nombre,usuario,rol,activo"),
-        ("usuario_sucursales", "Asignaciones", "usuario_id,sucursal_id"),
-        ("sucursales", "Sucursales", "*"),
-        ("checklist_requisitos", "Requisitos", "*"),
-        ("checklist_revisiones", "Revisiones", "*"),
-        ("checklist_respuestas", "Respuestas", "*"),
-        ("checklist_asig", "ASIG al guardar", "*"),
-        ("atenciones_vehiculo", "ASIG", "*"),
-        ("historial_asig", "Historial ASIG", "*"),
-    ]:
-        filas = []
-        orden = "usuario_id" if tabla == "usuario_sucursales" else "id"
-        for inicio in range(0, 100000000, 500):
-            q = privado.table(tabla).select(columnas).order(orden)
-            if tabla == "usuario_sucursales":
-                q = q.order("sucursal_id")
-            bloque = q.range(inicio, inicio + 499).execute().data or []
-            filas.extend(bloque)
-            if len(bloque) < 500:
-                break
-        tablas[hoja] = pd.DataFrame(filas)
-    tablas["Base vehicular"] = cargar_base()
-    return tablas
+def mostrar_tabla(nombre, datos, **opciones):
+    tabla = pd.DataFrame(datos)
+    st.dataframe(tabla, **opciones)
+    descargar_excel({"Datos": tabla}, nombre, "📥 Exportar a Excel")
 
 
 # =====================================
@@ -1296,10 +1272,8 @@ elif modulo == "Historial":
             concentrado["Trámites ASIG al guardar"] = [" | ".join(f["folio"]+": "+(", ".join(f["datos_asig"].get("tramites") or []) or f["datos_asig"].get("conceptos") or "Sin detalle") for f in por_revision.get(i, [])) for i in concentrado["ID revisión"]]
             st.caption("ASIG históricos: una celda vacía puede corresponder a una revisión anterior a la implementación o sin folios.")
             st.caption(f"{len(concentrado):,} revisiones encontradas")
-            st.dataframe(tabla_visible(concentrado), hide_index=True, use_container_width=True,
+            mostrar_tabla("Historial_checklists.xlsx", tabla_visible(concentrado), hide_index=True, use_container_width=True,
                          column_config=config_tabla(tabla_visible(concentrado)))
-            if not concentrado.empty:
-                st.download_button("📥 Descargar concentrado Excel", data=excel_concentrado(concentrado), file_name="Casanova_Checklists.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     except Exception:
         st.error("No fue posible consultar el historial.")
 
@@ -1513,8 +1487,7 @@ elif modulo == "Dashboard":
                 filas_det = tabla_asig(folios_det, responsables).to_dict("records")
                 filas_det = [{"Serie": f["serie"], **r} for f,r in zip(folios_det, filas_det)]
             if filas_det:
-                st.dataframe(pd.DataFrame(filas_det),hide_index=True,use_container_width=True,column_config=config_tabla(pd.DataFrame(filas_det)))
-                st.download_button("Descargar seguimiento ASIG",excel_concentrado(pd.DataFrame(filas_det)),"Seguimiento_ASIG.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                mostrar_tabla("Seguimiento_ASIG.xlsx", pd.DataFrame(filas_det),hide_index=True,use_container_width=True,column_config=config_tabla(pd.DataFrame(filas_det)))
         concentrado=construir_concentrado(detalle,respuestas,requisitos)
         concentrado["Situación actual"] = detalle["Resultado"].to_numpy()
         for etiqueta, filas_asig in [("ASIG abiertos actuales", abiertos_asig), ("ASIG concluidos actuales", concluidos_asig)]:
@@ -1522,7 +1495,7 @@ elif modulo == "Dashboard":
             for f in filas_asig:
                 por_serie.setdefault(f["serie"], []).append(f["folio"])
             concentrado[etiqueta] = concentrado["Serie"].map(lambda serie: " | ".join(por_serie.get(serie, [])))
-        st.dataframe(tabla_visible(concentrado),hide_index=True,use_container_width=True,column_config=config_tabla(tabla_visible(concentrado)))
+        mostrar_tabla("Dashboard.xlsx", tabla_visible(concentrado),hide_index=True,use_container_width=True,column_config=config_tabla(tabla_visible(concentrado)))
         if not concentrado.empty:
             series_detalle = detalle["serie"].tolist()
             if st.session_state.get("unidad_detalle") not in series_detalle:
@@ -1542,13 +1515,9 @@ elif modulo == "Dashboard":
                     st.session_state.pop("busqueda_serie", None)
                     st.session_state["modulo"] = "Capturar checklist"
                 st.button("Abrir checklist", on_click=abrir_checklist)
-        if not concentrado.empty:
-            st.download_button("Descargar detalle Excel",excel_concentrado(concentrado),"Dashboard_Casanova.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         pendientes_excel = [{k:v for k,v in fila.items() if k != "id"} for fila in pendientes_base if fila["id"] in set(detalle["id"]) and (doc == "Todos" or fila["Pendiente"] == doc) and (not filtro or filtro[0] != "antiguedad" or fila["Rango"] == filtro[1][0]) and (not filtro or filtro[0] != "documento" or fila["Pendiente"] == filtro[1][0])]
         if pendientes_excel:
-            if filtro and filtro[0] in ("antiguedad", "documento"):
-                st.dataframe(pd.DataFrame(pendientes_excel)[["Serie", "Placa", "Pendiente", "Días de pendiente"]], hide_index=True, use_container_width=True)
-            st.download_button("Descargar pendientes Excel", excel_concentrado(pd.DataFrame(pendientes_excel)), "Pendientes_Casanova.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            mostrar_tabla("Pendientes.xlsx", pd.DataFrame(pendientes_excel)[["Serie", "Placa", "Pendiente", "Días de pendiente"]], hide_index=True, use_container_width=True)
         st.divider()
         def estilo(fig, altura=190):
             fig.update_layout(height=altura, margin=dict(l=8,r=12,t=12,b=8) if not any(getattr(t,"orientation",None)=="h" for t in fig.data) else dict(l=16,r=24,t=32,b=38), font=dict(size=16, color="#111111", family="Montserrat, Century Gothic, Arial, sans-serif"), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", legend_title_text="", hoverlabel=dict(bgcolor="white", font_size=14, font_family="Montserrat, Arial, sans-serif"))
@@ -1749,20 +1718,18 @@ elif modulo == "Carga de ASIG" and consulta_general:
             st.caption(f"Folios sin fecha de creación: {df['fecha_creacion'].isna().sum():,}")
             if invalidas.any():
                 st.error(f"Hay {invalidas.sum():,} fechas no reconocidas. Corrige el Excel antes de cargarlo.")
-                st.dataframe(df.loc[invalidas, ["serie", "folio"]].assign(fecha_original=fechas_originales[invalidas]), hide_index=True)
-                exportar_tabla("Fechas_ASIG_invalidas.xlsx", df.loc[invalidas, ["serie", "folio"]].assign(fecha_original=fechas_originales[invalidas]))
+                mostrar_tabla("Fechas_ASIG_invalidas.xlsx", df.loc[invalidas, ["serie", "folio"]].assign(fecha_original=fechas_originales[invalidas]), hide_index=True)
                 st.stop()
             if df.empty:
                 st.warning("No hay folios válidos para cargar.")
                 st.stop()
 
-            st.caption(f"Vista previa: {min(100, len(df)):,} de {len(df):,} folios.")
-            st.dataframe(
-                df.head(100).assign(fecha_creacion=lambda d: d["fecha_creacion"].map(fecha_asig)),
+            st.caption(f"Folios para carga: {len(df):,}.")
+            mostrar_tabla("Folios_ASIG.xlsx", 
+                df.assign(fecha_creacion=lambda d: d["fecha_creacion"].map(fecha_asig)),
                 hide_index=True
             )
 
-            exportar_tabla("Folios_ASIG_para_carga.xlsx", df)
 
             if st.button("💾 Actualizar folios en Supabase"):
 
@@ -1823,14 +1790,6 @@ elif modulo == "Carga de ASIG" and consulta_general:
 elif modulo == "Administración" and es_maestro:
 
     st.subheader("⚙️ Administración")
-    with st.expander("Descargas generales (Maestro)"):
-        if st.checkbox("Preparar Excel general", key="preparar_export_general"):
-            try:
-                descargar_excel(exportar_general(), "Casanova_Exportacion_General.xlsx", "📥 Descargar todo en Excel")
-            except Exception as error:
-                st.error(f"No se pudo preparar la exportación general: {type(error).__name__}")
-
-
     if es_maestro:
         tab1, tab2 = st.tabs(["Usuarios", "Requisitos"])
     else:
@@ -1841,16 +1800,17 @@ elif modulo == "Administración" and es_maestro:
             try:
                 privado = administrador_privado()
                 usuarios = consultar_tabla("perfiles")
-                asignaciones = privado.table("usuario_sucursales").select("*").execute().data
+                asignaciones = []
+                for inicio in range(0, 100000000, 500):
+                    bloque = privado.table("usuario_sucursales").select("*").order("usuario_id").order("sucursal_id").range(inicio, inicio + 499).execute().data or []
+                    asignaciones.extend(bloque)
+                    if len(bloque) < 500:
+                        break
                 tabla_usuarios = pd.DataFrame([{
                     "Nombre": u["nombre"], "Usuario": u.get("usuario"), "Rol": u["rol"],
                     "Activo": u["activo"], "Sucursales": "Todas" if u["rol"] != "capturista" else ", ".join(mapa_sucursales.get(a["sucursal_id"], str(a["sucursal_id"])) for a in asignaciones if a["usuario_id"] == u["id"])
                 } for u in usuarios], columns=["Nombre", "Usuario", "Rol", "Activo", "Sucursales"])
-                st.dataframe(tabla_usuarios, hide_index=True, use_container_width=True)
-                exportar_tabla("Usuarios.xlsx", tabla_usuarios)
-                exportar_tabla("Roles_y_permisos.xlsx", tabla_usuarios[["Nombre", "Usuario", "Rol", "Activo", "Sucursales"]])
-                exportar_tabla("Sucursales.xlsx", consultar_tabla("sucursales"))
-                exportar_tabla("Asignaciones.xlsx", [{"Usuario": next((u.get("usuario") for u in usuarios if u["id"] == a["usuario_id"]), a["usuario_id"]), "Sucursal": mapa_sucursales.get(a["sucursal_id"], a["sucursal_id"])} for a in asignaciones])
+                mostrar_tabla("Usuarios.xlsx", tabla_usuarios, hide_index=True, use_container_width=True)
                 if st.session_state.pop("mensaje_usuario", False):
                     st.success("Cambios guardados.")
                 st.markdown("### Nuevo usuario")
@@ -1934,12 +1894,11 @@ elif modulo == "Administración" and es_maestro:
                 .data
             )
 
-            st.dataframe(
+            mostrar_tabla("Requisitos.xlsx", 
                 pd.DataFrame(requisitos),
                 hide_index=True
             )
 
-            exportar_tabla("Requisitos.xlsx", requisitos)
 
             if requisitos:
 
