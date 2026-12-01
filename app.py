@@ -217,6 +217,16 @@ div[data-testid="stMetric"], [data-testid="stForm"], .user-chip { animation: apa
     .hero-title { font-size: 20px; }
     [data-testid="stMetricValue"] { font-size: 22px !important; }
 }
+
+/* Ocultar controles de administración de Streamlit Cloud */
+.stAppDeployButton,
+[data-testid="stAppDeployButton"],
+[data-testid="stManageAppButton"],
+[class*="viewerBadge_container"],
+[class*="viewerBadge_link"],
+[data-testid="stStatusWidget"] {
+    display: none !important;
+}
 </style>
 """, unsafe_allow_html=True)
 
