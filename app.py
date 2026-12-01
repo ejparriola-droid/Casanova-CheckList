@@ -475,51 +475,155 @@ def permite_no_aplica(requisito):
 
 
 
-def asegurar_requisito_engomado():
+def asegurar_requisitos_checklist():
     """
-    Crea PRESENTA ENGOMADO una sola vez en checklist_requisitos.
-    Se coloca inmediatamente después del requisito de placa que tenga
-    el mayor orden entre PLACA TRASERA y PLACA DELANTERA.
+    Aplica únicamente los ajustes solicitados a checklist_requisitos.
+    Las actualizaciones se realizan por nombre y son idempotentes:
+    no se duplican los requisitos al volver a cargar el checklist.
     """
     privado = cliente_privado()
-    existentes = (
-        privado.table("checklist_requisitos")
-        .select("*")
-        .execute()
-        .data
-        or []
+    tabla = privado.table("checklist_requisitos")
+    existentes = tabla.select("*").execute().data or []
+
+    def buscar_nombres(*nombres):
+        buscados = {normalizar_texto(n) for n in nombres}
+        return [
+            r for r in existentes
+            if normalizar_texto(r.get("requisito", "")) in buscados
+        ]
+
+    def actualizar_nombre(nombre_anterior, nombre_nuevo):
+        coincidencias = buscar_nombres(nombre_anterior, nombre_nuevo)
+        actuales = [
+            r for r in coincidencias
+            if normalizar_texto(r.get("requisito", "")) == normalizar_texto(nombre_nuevo)
+        ]
+        anteriores = [
+            r for r in coincidencias
+            if normalizar_texto(r.get("requisito", "")) == normalizar_texto(nombre_anterior)
+        ]
+
+        if actuales:
+            principal = actuales[0]
+            # Si ya existe el nombre nuevo, desactiva cualquier fila antigua
+            # equivalente para evitar mostrar dos veces la misma pregunta.
+            for duplicado in anteriores:
+                tabla.update({"activo": False}).eq("id", duplicado["id"]).execute()
+            return principal
+
+        if anteriores:
+            principal = anteriores[0]
+            tabla.update({"requisito": nombre_nuevo}).eq("id", principal["id"]).execute()
+            principal["requisito"] = nombre_nuevo
+            return principal
+
+        return None
+
+    # 1. Renombrar PRESENCIA TC.
+    tarjeta = actualizar_nombre(
+        "PRESENCIA TC",
+        "PRESENTA TARJETA DE CIRCULACIÓN"
     )
-
-    nombre_nuevo = "PRESENTA ENGOMADO"
-    if any(
-        normalizar_texto(r.get("requisito", "")) == normalizar_texto(nombre_nuevo)
-        for r in existentes
-    ):
-        return
-
-    placas = [
-        r for r in existentes
-        if normalizar_texto(r.get("requisito", ""))
-        in {"placa trasera", "placa delantera"}
-    ]
-
-    if len(placas) < 2:
+    if tarjeta is None:
         raise ValueError(
-            "No se encontraron PLACA TRASERA y PLACA DELANTERA "
-            "en checklist_requisitos; no se agregó PRESENTA ENGOMADO."
+            "No se encontró PRESENCIA TC en checklist_requisitos; "
+            "no fue posible renombrarlo."
         )
 
-    placa_posterior = max(placas, key=lambda r: int(r.get("orden") or 0))
-    nuevo_orden = int(placa_posterior.get("orden") or 0) + 1
+    # 2. Renombrar PRESENTA ENGOMADO; si aún no existe, crearlo después
+    # del requisito de placa que tenga el mayor orden.
+    engomado = actualizar_nombre(
+        "PRESENTA ENGOMADO",
+        "PRESENTA ENGOMADO DE PLACA"
+    )
+    if engomado is None:
+        placas = [
+            r for r in existentes
+            if normalizar_texto(r.get("requisito", ""))
+            in {"placa trasera", "placa delantera"}
+        ]
+        if len(placas) < 2:
+            raise ValueError(
+                "No se encontraron PLACA TRASERA y PLACA DELANTERA "
+                "en checklist_requisitos; no se agregó PRESENTA ENGOMADO DE PLACA."
+            )
 
-    privado.table("checklist_requisitos").insert({
-        "categoria": placa_posterior["categoria"],
-        "requisito": nombre_nuevo,
-        "requiere_fecha": False,
-        "nombre_campo_fecha": None,
-        "activo": True,
-        "orden": nuevo_orden
-    }).execute()
+        placa_posterior = max(placas, key=lambda r: int(r.get("orden") or 0))
+        engomado = {
+            "categoria": placa_posterior["categoria"],
+            "requisito": "PRESENTA ENGOMADO DE PLACA",
+            "requiere_fecha": False,
+            "nombre_campo_fecha": None,
+            "activo": True,
+            "orden": int(placa_posterior.get("orden") or 0) + 1
+        }
+        tabla.insert(engomado).execute()
+
+    # 3. La fecha de vencimiento ANTRA corresponde solamente a
+    # PERMISO ANTRA DOCUMENTO.
+    antra_documento = next(
+        (
+            r for r in existentes
+            if normalizar_texto(r.get("requisito", "")) == "permiso antra documento"
+        ),
+        None
+    )
+    if antra_documento is None:
+        raise ValueError(
+            "No se encontró PERMISO ANTRA DOCUMENTO en checklist_requisitos; "
+            "no fue posible configurar FECHA VENCIMIENTO ANTRA."
+        )
+
+    tabla.update({
+        "requiere_fecha": True,
+        "nombre_campo_fecha": "FECHA VENCIMIENTO ANTRA"
+    }).eq("id", antra_documento["id"]).execute()
+
+    # 4. Agregar PRESENTA HOLOGRAMA REPUVE en la misma categoría de
+    # HOLOGRAMA VERIFICACION VIGENTE, inmediatamente después de éste.
+    repuve_existente = buscar_nombres("PRESENTA HOLOGRAMA REPUVE")
+    if not repuve_existente:
+        holograma = next(
+            (
+                r for r in existentes
+                if normalizar_texto(r.get("requisito", ""))
+                == "holograma verificacion vigente"
+            ),
+            None
+        )
+        if holograma is None:
+            raise ValueError(
+                "No se encontró HOLOGRAMA VERIFICACION VIGENTE para identificar "
+                "la categoría de documentación donde agregar PRESENTA HOLOGRAMA REPUVE."
+            )
+
+        categoria = holograma["categoria"]
+        nuevo_orden = int(holograma.get("orden") or 0) + 1
+
+        # Abrir espacio en el orden sin alterar la secuencia de los demás
+        # requisitos de esa categoría.
+        posteriores = sorted(
+            [
+                r for r in existentes
+                if r.get("categoria") == categoria
+                and int(r.get("orden") or 0) >= nuevo_orden
+            ],
+            key=lambda r: int(r.get("orden") or 0),
+            reverse=True
+        )
+        for requisito in posteriores:
+            tabla.update({
+                "orden": int(requisito.get("orden") or 0) + 1
+            }).eq("id", requisito["id"]).execute()
+
+        tabla.insert({
+            "categoria": categoria,
+            "requisito": "PRESENTA HOLOGRAMA REPUVE",
+            "requiere_fecha": False,
+            "nombre_campo_fecha": None,
+            "activo": True,
+            "orden": nuevo_orden
+        }).execute()
 
 
 def estado_respuesta(r):
@@ -947,8 +1051,8 @@ if modulo == "Capturar checklist" and puede_capturar:
         st.subheader("📝 Checklist documental")
 
         try:
-            # Agrega PRESENTA ENGOMADO una sola vez, sin duplicarlo.
-            asegurar_requisito_engomado()
+            # Aplica los cambios solicitados a los requisitos sin duplicarlos.
+            asegurar_requisitos_checklist()
 
             requisitos = (
                 db.table("checklist_requisitos")
@@ -960,7 +1064,7 @@ if modulo == "Capturar checklist" and puede_capturar:
             )
 
         except Exception as error:
-            st.error("No fue posible cargar el checklist ni verificar PRESENTA ENGOMADO.")
+            st.error("No fue posible cargar el checklist ni actualizar sus requisitos.")
             st.caption(f"Diagnóstico: {type(error).__name__}: {error}")
             st.stop()
 
