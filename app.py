@@ -1173,7 +1173,7 @@ elif modulo == "Dashboard":
     colores = {"SÍ": "#004876", "NO": "#FFB700", "NO APLICA": "#D2DCEB",
                "SIN REVISAR": "#8493AD", "SIN REGISTRO": "#8493AD",
                "Completo": "#004876", "Con pendientes": "#FFB700",
-               "Histórico incompleto": "#8493AD", "No aplica": "#D2DCEB"}
+               "No aplica": "#D2DCEB"}
     try:
         df = pd.DataFrame(consultar_tabla("checklist_revisiones"))
         respuestas = consultar_tabla("checklist_respuestas")
@@ -1211,8 +1211,8 @@ elif modulo == "Dashboard":
         def clasificar(g):
             estados = set(g["Respuesta"])
             if "NO" in estados: return "Con pendientes"
-            if estados & {"SIN REVISAR", "SIN REGISTRO"}: return "Histórico incompleto"
-            if estados == {"NO APLICA"}: return "Histórico incompleto"
+            if estados & {"SIN REVISAR", "SIN REGISTRO"}: return "Con pendientes"
+            if estados == {"NO APLICA"}: return "Con pendientes"
             return "Completo"
         ult["Resultado"] = ult["id"].map({i: clasificar(g) for i,g in largo.groupby("id")})
         def limpiar_dashboard():
@@ -1357,8 +1357,8 @@ elif modulo == "Dashboard":
             a.metric("Total de unidades", f"{n:,}")
             b.metric("Cumplimiento general", f"{completos/aplicables:.1%}" if aplicables else "N/A")
             c.metric("Unidades completas", f"{completos:,}")
-            d.metric("Unidades con pendientes (NO)", f"{pendientes:,}")
-            st.caption("Última revisión global por serie. Todos los indicadores corresponden a la selección. No aplica filtra unidades con al menos un permiso ANTRA no aplicable, sin afectar su cumplimiento. Los históricos incompletos no cuentan como completos.")
+            d.metric("Unidades con pendientes", f"{pendientes:,}")
+            st.caption("Última revisión global por serie. Todos los indicadores corresponden a la selección. No aplica filtra unidades con al menos un permiso ANTRA no aplicable, sin afectar su cumplimiento. Los documentos sin revisar o sin registro se consideran pendientes.")
         if ult.empty:
             st.info("No hay unidades para los filtros seleccionados.")
             st.stop()
