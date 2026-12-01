@@ -497,7 +497,10 @@ def mostrar_referencia_checklist(requisito):
     imagen = IMAGENES_REFERENCIA_CHECKLIST.get(normalizar_texto(requisito))
     if imagen:
         with st.expander("Ver imagen de referencia", expanded=False):
-            st.image(base64.b64decode(imagen), width=300)
+            st.caption("Amplía aquí mismo. Cierra el recuadro para continuar; no uses Atrás del navegador.")
+            zoom = st.slider("Tamaño de imagen", 100, 250, 100, 25, key="zoom_ref_" + normalizar_texto(requisito))
+            st.markdown(f'<div style="overflow:auto;max-height:70vh;border-radius:8px"><img alt="Referencia documental" src="data:image/webp;base64,{imagen}" style="width:{zoom}%;max-width:none;display:block" /></div>', unsafe_allow_html=True)
+            st.caption("Para cerrar la imagen, pulsa nuevamente Ver imagen de referencia.")
 
 
 def permite_no_aplica(requisito):
@@ -957,9 +960,25 @@ if modulo == "Capturar checklist" and puede_capturar:
         st.warning("No tienes una sucursal asignada.")
         st.stop()
 
+    borradores_disponibles = []
+    try:
+        borradores_disponibles = db.table("checklist_borradores").select("serie,sucursal_id,actualizado").eq("usuario_id", usuario_id).order("actualizado", desc=True).execute().data or []
+        borradores_disponibles = [b for b in borradores_disponibles if b["sucursal_id"] in mapa_sucursales]
+    except Exception:
+        st.warning("La recuperación de borradores no está disponible. Verifica la instalación SQL.")
+    if borradores_disponibles:
+        elegido_borrador = st.selectbox("Borradores pendientes", range(len(borradores_disponibles)), format_func=lambda i: borradores_disponibles[i]["serie"] + " · " + mapa_sucursales[borradores_disponibles[i]["sucursal_id"]])
+        def recuperar_borrador():
+            b = borradores_disponibles[elegido_borrador]
+            st.session_state["sucursal_captura"] = b["sucursal_id"]
+            st.session_state["busqueda_serie"] = b["serie"]
+            st.session_state["captura_version"] = st.session_state.get("captura_version", 0) + 1
+        st.button("Recuperar borrador", on_click=recuperar_borrador)
+    if st.session_state.get("sucursal_captura") not in mapa_sucursales:
+        st.session_state.pop("sucursal_captura", None)
     sucursal_id = st.selectbox(
         "Sucursal de captura",
-        list(mapa_sucursales.keys()),
+        list(mapa_sucursales.keys()), key="sucursal_captura",
         format_func=lambda x: mapa_sucursales[x]
     )
 
@@ -1088,7 +1107,16 @@ if modulo == "Capturar checklist" and puede_capturar:
             anterior = ultima[0]
             fecha_anterior = pd.Timestamp(anterior["fecha_revision"]).tz_convert("America/Mexico_City").strftime("%d/%m/%Y %H:%M")
             st.caption(f"Última revisión accesible: {fecha_anterior} · {anterior['usuario']} · {mapa_sucursales.get(anterior['sucursal_id'], 'Sucursal no visible')} · {anterior['estatus']}")
+        borrador = {}
+        borrador_ok = True
+        try:
+            filas_b = db.table("checklist_borradores").select("contenido").eq("usuario_id", usuario_id).eq("serie", serie).eq("sucursal_id", sucursal_id).execute().data or []
+            borrador = filas_b[0]["contenido"] if filas_b else {}
+        except Exception:
+            borrador_ok = False
+        borrador_respuestas = {r["requisito_id"]: r for r in borrador.get("respuestas", [])}
         respuestas = []
+        valores_borrador = []
 
         with st.container():
 
@@ -1106,6 +1134,7 @@ if modulo == "Capturar checklist" and puede_capturar:
 
                 clave = f"{serie}_{sucursal_id}_{r['id']}_{ultima[0]['id'] if ultima else 0}_{st.session_state.get('captura_version', 0)}"
                 previa = previas.get(r["id"], {})
+                previa = borrador_respuestas.get(r["id"], previa)
                 opciones_respuesta = ["Sí", "No"] + (["No aplica"] if permite_no_aplica(r["requisito"]) else [])
                 anterior_respuesta = {"SÍ": "Sí", "NO": "No", "NO APLICA": "No aplica"}.get(estado_respuesta(previa))
                 indice = opciones_respuesta.index(anterior_respuesta) if anterior_respuesta in opciones_respuesta else None
@@ -1155,10 +1184,11 @@ if modulo == "Capturar checklist" and puede_capturar:
                     "observaciones": observacion
                 })
 
+                valores_borrador.append({**respuestas[-1], "fecha_vencimiento": fecha.isoformat() if fecha else None})
                 st.divider()
 
             observaciones_generales = st.text_area(
-                "Observaciones generales", key=f"obs_general_{serie}_{sucursal_id}_{st.session_state.get('captura_version', 0)}"
+                "Observaciones generales", value=borrador.get("observaciones", ""), key=f"obs_general_{serie}_{sucursal_id}_{st.session_state.get('captura_version', 0)}"
             )
 
             faltantes = [req["requisito"] for req, r in zip(requisitos, respuestas) if r["respuesta"] is None and not r["no_aplica"]]
@@ -1166,6 +1196,17 @@ if modulo == "Capturar checklist" and puede_capturar:
             if faltantes:
                 st.warning("Falta contestar: " + ", ".join(faltantes))
             guardar = st.button("Guardar checklist", disabled=bool(faltantes), type="primary")
+
+        contenido_borrador = {"respuestas": valores_borrador, "observaciones": observaciones_generales}
+        if borrador_ok and contenido_borrador != borrador:
+            try:
+                db.table("checklist_borradores").upsert({"usuario_id": usuario_id, "serie": serie, "sucursal_id": sucursal_id, "contenido": contenido_borrador, "actualizado": datetime.now().astimezone().isoformat()}, on_conflict="usuario_id,serie,sucursal_id").execute()
+            except Exception:
+                borrador_ok = False
+        if borrador_ok:
+            st.caption("Borrador sincronizado. Puedes recuperarlo al volver a iniciar sesión.")
+        else:
+            st.warning("No se pudo sincronizar el borrador. Guarda el checklist antes de salir.")
 
         if guardar:
 
@@ -1209,6 +1250,10 @@ if modulo == "Capturar checklist" and puede_capturar:
 
             try:
                 resultado = db.rpc("guardar_checklist_atomico", {"p_revision": revision, "p_respuestas": respuestas}).execute()
+                try:
+                    db.table("checklist_borradores").delete().eq("usuario_id", usuario_id).eq("serie", serie).eq("sucursal_id", sucursal_id).execute()
+                except Exception:
+                    pass
                 st.session_state["guardado_ok"] = f"Checklist guardado correctamente. Registro: {resultado.data}. Pulsa Nueva revisión para continuar."
                 st.rerun()
             except Exception:
