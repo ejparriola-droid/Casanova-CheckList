@@ -441,6 +441,7 @@ def panel_asig(serie, editable, prefijo):
     b.metric("ASIG concluidos", sum(f.get("situacion")=="Concluido" for f in filas))
     if filas:
         st.dataframe(tabla_asig(filas,nombres), hide_index=True, use_container_width=True)
+        exportar_tabla(f"ASIG_{prefijo}_{serie}.xlsx", tabla_asig(filas,nombres), "📥 Descargar ASIG de la unidad")
     if not editable:
         return
     reqs = db.table("checklist_requisitos").select("requisito").eq("activo",True).order("orden").execute().data or []
@@ -478,6 +479,7 @@ def panel_asig(serie, editable, prefijo):
             eventos = db.table("historial_asig").select("folio,movimiento,nombre_usuario,fecha_movimiento").eq("asig_id",elegido["id"]).order("id",desc=True).limit(100).execute().data or []
             if eventos:
                 st.dataframe(pd.DataFrame(eventos).assign(movimiento=lambda d: d.apply(lambda r: str(r["movimiento"]).replace("ASIG", r["folio"], 1) if str(r["movimiento"]).startswith("ASIG") else r["folio"]+" · "+r["movimiento"], axis=1)).drop(columns=["folio"]).assign(fecha_movimiento=lambda d: d["fecha_movimiento"].map(fecha_asig)).rename(columns={"movimiento":"Movimiento","nombre_usuario":"Responsable","fecha_movimiento":"Fecha y hora"}).fillna("—"),hide_index=True,use_container_width=True)
+                exportar_tabla(f"Historial_ASIG_{prefijo}_{serie}.xlsx", eventos, "📥 Descargar historial ASIG visible")
 
 
 
@@ -727,31 +729,53 @@ def excel_concentrado(df):
     return salida.getvalue()
 
 
-def descargar_excel(tablas, nombre):
-
+def descargar_excel(tablas, nombre, etiqueta="📥 Descargar Excel"):
     salida = BytesIO()
-
-    with pd.ExcelWriter(
-        salida,
-        engine="openpyxl"
-    ) as writer:
-
+    with pd.ExcelWriter(salida, engine="openpyxl") as writer:
         for hoja, datos in tablas.items():
-            datos.to_excel(
-                writer,
-                sheet_name=hoja,
-                index=False
-            )
+            datos.to_excel(writer, sheet_name=hoja[:31], index=False)
+            ws = writer.sheets[hoja[:31]]
+            ws.freeze_panes = "A2"
+            ws.auto_filter.ref = ws.dimensions
+            for fila in ws.iter_rows():
+                for celda in fila:
+                    if isinstance(celda.value, str):
+                        celda.data_type = "s"
+    st.download_button(etiqueta, salida.getvalue(), nombre,
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="export_" + nombre)
 
-    st.download_button(
-        "📥 Descargar Excel",
-        data=salida.getvalue(),
-        file_name=nombre,
-        mime=(
-            "application/vnd.openxmlformats-"
-            "officedocument.spreadsheetml.sheet"
-        )
-    )
+
+def exportar_tabla(nombre, datos, etiqueta=None):
+    descargar_excel({"Datos": pd.DataFrame(datos)}, nombre, etiqueta or "📥 Descargar " + nombre.removesuffix(".xlsx"))
+
+
+def exportar_general():
+    privado = administrador_privado()
+    tablas = {}
+    for tabla, hoja, columnas in [
+        ("perfiles", "Usuarios", "id,nombre,usuario,rol,activo"),
+        ("usuario_sucursales", "Asignaciones", "usuario_id,sucursal_id"),
+        ("sucursales", "Sucursales", "*"),
+        ("checklist_requisitos", "Requisitos", "*"),
+        ("checklist_revisiones", "Revisiones", "*"),
+        ("checklist_respuestas", "Respuestas", "*"),
+        ("checklist_asig", "ASIG al guardar", "*"),
+        ("atenciones_vehiculo", "ASIG", "*"),
+        ("historial_asig", "Historial ASIG", "*"),
+    ]:
+        filas = []
+        orden = "usuario_id" if tabla == "usuario_sucursales" else "id"
+        for inicio in range(0, 100000000, 500):
+            q = privado.table(tabla).select(columnas).order(orden)
+            if tabla == "usuario_sucursales":
+                q = q.order("sucursal_id")
+            bloque = q.range(inicio, inicio + 499).execute().data or []
+            filas.extend(bloque)
+            if len(bloque) < 500:
+                break
+        tablas[hoja] = pd.DataFrame(filas)
+    tablas["Base vehicular"] = cargar_base()
+    return tablas
 
 
 # =====================================
@@ -1591,6 +1615,7 @@ elif modulo == "Dashboard":
         fig.update_layout(barmode="stack", legend=dict(orientation="h", y=1.02, yanchor="bottom", x=0, font=dict(size=13)))
         fig.update_xaxes(title=None, tickformat="d", dtick=1, tickfont=dict(size=15), automargin=True)
         fig.update_yaxes(title=None, automargin=True, tickfont=dict(size=16))
+        descargar_excel({"Situacion documental": conteo, "Por sucursal": resumen, "Por documento": largo.groupby(["Requisito", "Respuesta"]).size().reset_index(name="Unidades"), "Antiguedad": pd.DataFrame(pendientes_base).reindex(columns=["Rango"]).value_counts().reset_index(name="Pendientes"), "ASIG": pd.DataFrame([{"Situacion": "Abiertos", "Cantidad": len(abiertos_asig)}, {"Situacion": "Concluidos", "Cantidad": len(concluidos_asig)}, {"Situacion": "Sin vínculo", "Cantidad": len(sin_asig)}])}, "Graficas_Dashboard.xlsx", "📥 Descargar datos de todas las gráficas")
         seleccion(fig,f"dash_barras_{st.session_state.get('dash_reset',0)}","sucursal", altura=max(210, 40*resumen["Sucursal"].nunique()+100))
         with st.expander("Principales pendientes documentales"):
             ranking = largo[largo["Respuesta"].eq("NO")].groupby("Requisito").size().sort_values(ascending=False)
@@ -1725,6 +1750,7 @@ elif modulo == "Carga de ASIG" and consulta_general:
             if invalidas.any():
                 st.error(f"Hay {invalidas.sum():,} fechas no reconocidas. Corrige el Excel antes de cargarlo.")
                 st.dataframe(df.loc[invalidas, ["serie", "folio"]].assign(fecha_original=fechas_originales[invalidas]), hide_index=True)
+                exportar_tabla("Fechas_ASIG_invalidas.xlsx", df.loc[invalidas, ["serie", "folio"]].assign(fecha_original=fechas_originales[invalidas]))
                 st.stop()
             if df.empty:
                 st.warning("No hay folios válidos para cargar.")
@@ -1735,6 +1761,8 @@ elif modulo == "Carga de ASIG" and consulta_general:
                 df.head(100).assign(fecha_creacion=lambda d: d["fecha_creacion"].map(fecha_asig)),
                 hide_index=True
             )
+
+            exportar_tabla("Folios_ASIG_para_carga.xlsx", df)
 
             if st.button("💾 Actualizar folios en Supabase"):
 
@@ -1795,6 +1823,13 @@ elif modulo == "Carga de ASIG" and consulta_general:
 elif modulo == "Administración" and es_maestro:
 
     st.subheader("⚙️ Administración")
+    with st.expander("Descargas generales (Maestro)"):
+        if st.checkbox("Preparar Excel general", key="preparar_export_general"):
+            try:
+                descargar_excel(exportar_general(), "Casanova_Exportacion_General.xlsx", "📥 Descargar todo en Excel")
+            except Exception as error:
+                st.error(f"No se pudo preparar la exportación general: {type(error).__name__}")
+
 
     if es_maestro:
         tab1, tab2 = st.tabs(["Usuarios", "Requisitos"])
@@ -1807,10 +1842,15 @@ elif modulo == "Administración" and es_maestro:
                 privado = administrador_privado()
                 usuarios = consultar_tabla("perfiles")
                 asignaciones = privado.table("usuario_sucursales").select("*").execute().data
-                st.dataframe(pd.DataFrame([{
+                tabla_usuarios = pd.DataFrame([{
                     "Nombre": u["nombre"], "Usuario": u.get("usuario"), "Rol": u["rol"],
                     "Activo": u["activo"], "Sucursales": "Todas" if u["rol"] != "capturista" else ", ".join(mapa_sucursales.get(a["sucursal_id"], str(a["sucursal_id"])) for a in asignaciones if a["usuario_id"] == u["id"])
-                } for u in usuarios]), hide_index=True, use_container_width=True)
+                } for u in usuarios], columns=["Nombre", "Usuario", "Rol", "Activo", "Sucursales"])
+                st.dataframe(tabla_usuarios, hide_index=True, use_container_width=True)
+                exportar_tabla("Usuarios.xlsx", tabla_usuarios)
+                exportar_tabla("Roles_y_permisos.xlsx", tabla_usuarios[["Nombre", "Usuario", "Rol", "Activo", "Sucursales"]])
+                exportar_tabla("Sucursales.xlsx", consultar_tabla("sucursales"))
+                exportar_tabla("Asignaciones.xlsx", [{"Usuario": next((u.get("usuario") for u in usuarios if u["id"] == a["usuario_id"]), a["usuario_id"]), "Sucursal": mapa_sucursales.get(a["sucursal_id"], a["sucursal_id"])} for a in asignaciones])
                 if st.session_state.pop("mensaje_usuario", False):
                     st.success("Cambios guardados.")
                 st.markdown("### Nuevo usuario")
@@ -1898,6 +1938,8 @@ elif modulo == "Administración" and es_maestro:
                 pd.DataFrame(requisitos),
                 hide_index=True
             )
+
+            exportar_tabla("Requisitos.xlsx", requisitos)
 
             if requisitos:
 
