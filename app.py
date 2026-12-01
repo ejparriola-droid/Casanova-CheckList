@@ -495,12 +495,28 @@ IMAGENES_REFERENCIA_CHECKLIST = {
 
 def mostrar_referencia_checklist(requisito):
     imagen = IMAGENES_REFERENCIA_CHECKLIST.get(normalizar_texto(requisito))
-    if imagen:
-        with st.expander("Ver imagen de referencia", expanded=False):
-            st.caption("Amplía aquí mismo. Cierra el recuadro para continuar; no uses Atrás del navegador.")
-            zoom = st.slider("Tamaño de imagen", 100, 250, 100, 25, key="zoom_ref_" + normalizar_texto(requisito))
-            st.markdown(f'<div style="overflow:auto;max-height:70vh;border-radius:8px"><img alt="Referencia documental" src="data:image/webp;base64,{imagen}" style="width:{zoom}%;max-width:none;display:block" /></div>', unsafe_allow_html=True)
-            st.caption("Para cerrar la imagen, pulsa nuevamente Ver imagen de referencia.")
+    if not imagen:
+        return
+    visor = r'''<!doctype html><html lang="es"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+    *{box-sizing:border-box}body{margin:0;font:15px system-ui;color:#213769}button{font:inherit;cursor:pointer;border:1px solid #cbd5e1;border-radius:8px;background:white;color:#213769;padding:8px 12px;min-height:40px}button:focus-visible{outline:2px solid #174a7e}#open{width:100%;text-align:left;font-weight:600}#panel{border:1px solid #cbd5e1;border-radius:10px;padding:8px;background:#fff}#panel[hidden],#open[hidden]{display:none}.bar{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px}.controls{display:flex;justify-content:center;align-items:center;gap:8px;margin-top:8px}#view{height:260px;position:relative;overflow:hidden;background:#f1f5f9;border-radius:8px;touch-action:none;overscroll-behavior:contain;cursor:grab;user-select:none}#view:active{cursor:grabbing}img{position:absolute;left:50%;top:50%;max-width:none;pointer-events:none;user-select:none;transform-origin:center}#closeBottom{width:100%;margin-top:8px;background:#213769;color:white}
+    </style><button id="open">▧ Ver imagen de referencia</button><section id="panel" hidden><div class="bar"><strong>Imagen de referencia</strong><button id="close" aria-label="Cerrar imagen">✕</button></div><div id="view"><img id="photo" draggable="false" alt="Referencia documental" src="data:image/webp;base64,__IMAGE__"></div><div class="controls"><button id="minus" aria-label="Reducir">−</button><button id="reset" aria-label="Restablecer zoom">100%</button><button id="plus" aria-label="Ampliar">+</button></div><button id="closeBottom">Cerrar imagen y continuar</button></section><script>
+    const $=id=>document.getElementById(id), v=$('view'), img=$('photo'), panel=$('panel');
+    let z=1,x=0,y=0,w=0,h=0,pts=new Map(),lastTap=0,tapStart=null;
+    function frameHeight(n){window.parent.postMessage({isStreamlitMessage:true,type:'streamlit:setFrameHeight',height:n},'*')}
+    function fit(){if(!img.naturalWidth||!v.clientWidth)return;let s=Math.min(v.clientWidth/img.naturalWidth,v.clientHeight/img.naturalHeight);w=img.naturalWidth*s;h=img.naturalHeight*s;img.style.width=w+'px';img.style.height=h+'px';draw()}
+    function draw(){let mx=Math.max(0,(w*z-v.clientWidth)/2),my=Math.max(0,(h*z-v.clientHeight)/2);x=Math.max(-mx,Math.min(mx,x));y=Math.max(-my,Math.min(my,y));img.style.transform=`translate(calc(-50% + ${x}px),calc(-50% + ${y}px)) scale(${z})`;$('reset').textContent=Math.round(z*100)+'%';$('minus').disabled=z<=1;$('plus').disabled=z>=4}
+    function zoom(n,cx=0,cy=0){n=Math.max(1,Math.min(4,n));x=cx-(cx-x)*n/z;y=cy-(cy-y)*n/z;z=n;draw()}
+    function reset(){z=1;x=y=0;draw()}
+    $('open').onclick=()=>{$('open').hidden=true;panel.hidden=false;reset();fit();frameHeight(panel.offsetHeight+4)};
+    function close(){pts.clear();reset();panel.hidden=true;$('open').hidden=false;frameHeight(48)}
+    $('close').onclick=$('closeBottom').onclick=close;$('plus').onclick=()=>zoom(z+.25);$('minus').onclick=()=>zoom(z-.25);$('reset').onclick=reset;
+    img.onload=fit;new ResizeObserver(()=>{if(!panel.hidden){fit();frameHeight(panel.offsetHeight+4)}}).observe(panel);
+    v.addEventListener('wheel',e=>{e.preventDefault();let r=v.getBoundingClientRect();zoom(z*Math.exp(-e.deltaY*.002),e.clientX-r.left-r.width/2,e.clientY-r.top-r.height/2)},{passive:false});
+    v.onpointerdown=e=>{v.setPointerCapture(e.pointerId);pts.set(e.pointerId,[e.clientX,e.clientY]);tapStart=pts.size===1?[e.clientX,e.clientY,Date.now()]:null};
+    v.onpointermove=e=>{if(!pts.has(e.pointerId))return;let old=pts.get(e.pointerId),p=[e.clientX,e.clientY];if(pts.size===2){let other=[...pts.entries()].find(a=>a[0]!==e.pointerId)[1],d=Math.hypot(old[0]-other[0],old[1]-other[1]),nd=Math.hypot(p[0]-other[0],p[1]-other[1]),r=v.getBoundingClientRect();if(d>0)zoom(z*nd/d,(old[0]+other[0])/2-r.left-r.width/2,(old[1]+other[1])/2-r.top-r.height/2);x+=(p[0]-old[0])/2;y+=(p[1]-old[1])/2}else if(pts.size===1&&z>1){x+=p[0]-old[0];y+=p[1]-old[1]}pts.set(e.pointerId,p);draw()};
+    v.onpointerup=e=>{pts.delete(e.pointerId);if(e.pointerType!=='mouse'&&tapStart&&Math.hypot(e.clientX-tapStart[0],e.clientY-tapStart[1])<12&&Date.now()-tapStart[2]<300){if(Date.now()-lastTap<350){reset();lastTap=0}else lastTap=Date.now()}tapStart=null};v.onpointercancel=e=>{pts.delete(e.pointerId);tapStart=null};v.onlostpointercapture=e=>pts.delete(e.pointerId);v.ondblclick=reset;
+    </script></html>'''
+    components.html(visor.replace('__IMAGE__', imagen), height=48, scrolling=False)
 
 
 def permite_no_aplica(requisito):
