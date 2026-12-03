@@ -1168,7 +1168,26 @@ if modulo == "Capturar checklist" and puede_capturar:
 
                 fecha = None
 
-                if r["requiere_fecha"]:
+                if normalizar_texto(r["requisito"]) == "holograma verificacion vigente":
+                    if respuesta == "Sí":
+                        fecha_previa = date.fromisoformat(previa["fecha_vencimiento"]) if previa.get("fecha_vencimiento") else None
+                        periodos = ["1er semestre", "2do semestre"]
+                        anios = list(range(min(date.today().year + 1, 2100), 1989, -1)) + list(range(min(date.today().year + 1, 2100) + 1, 2101))
+                        # Se conserva el campo DATE existente: junio/diciembre representan los dos semestres.
+                        col_periodo, col_anio = st.columns(2)
+                        periodo = col_periodo.selectbox(
+                            "Semestre", periodos,
+                            index=periodos.index(previa["semestre_holograma"]) if previa.get("semestre_holograma") in periodos else ((0 if fecha_previa.month <= 6 else 1) if fecha_previa else None),
+                            key=f"semestre_{clave}", placeholder="Selecciona"
+                        )
+                        anio = col_anio.selectbox(
+                            "Año del holograma", anios,
+                            index=anios.index(previa["anio_holograma"]) if previa.get("anio_holograma") in anios else (anios.index(fecha_previa.year) if fecha_previa and fecha_previa.year in anios else None),
+                            key=f"anio_holograma_{clave}", placeholder="Selecciona"
+                        )
+                        if periodo is not None and anio is not None:
+                            fecha = date(anio, 6 if periodo == periodos[0] else 12, 30 if periodo == periodos[0] else 31)
+                elif r["requiere_fecha"]:
 
                     fecha = st.date_input(
                         r["nombre_campo_fecha"] or "Fecha",
@@ -1202,6 +1221,8 @@ if modulo == "Capturar checklist" and puede_capturar:
                 })
 
                 valores_borrador.append({**respuestas[-1], "fecha_vencimiento": fecha.isoformat() if fecha else None})
+                if normalizar_texto(r["requisito"]) == "holograma verificacion vigente" and respuesta == "Sí":
+                    valores_borrador[-1].update({"semestre_holograma": periodo, "anio_holograma": anio})
                 st.divider()
 
             observaciones_generales = st.text_area(
@@ -1209,10 +1230,15 @@ if modulo == "Capturar checklist" and puede_capturar:
             )
 
             faltantes = [req["requisito"] for req, r in zip(requisitos, respuestas) if r["respuesta"] is None and not r["no_aplica"]]
+            faltantes_periodo = [req["requisito"] for req, r in zip(requisitos, respuestas)
+                                 if normalizar_texto(req["requisito"]) == "holograma verificacion vigente"
+                                 and r["respuesta"] is True and not r["fecha_vencimiento"]]
+            if faltantes_periodo:
+                st.warning("Selecciona el semestre y el año del holograma de verificación.")
             st.progress((len(requisitos)-len(faltantes))/len(requisitos), text=f"{len(requisitos)-len(faltantes)} de {len(requisitos)} contestadas")
             if faltantes:
                 st.warning("Falta contestar: " + ", ".join(faltantes))
-            guardar = st.button("Guardar checklist", disabled=bool(faltantes), type="primary")
+            guardar = st.button("Guardar checklist", disabled=bool(faltantes or faltantes_periodo), type="primary")
 
         contenido_borrador = {"respuestas": valores_borrador, "observaciones": observaciones_generales}
         if borrador_ok and contenido_borrador != borrador:
